@@ -1,0 +1,6 @@
+{
+  "name": "Elena Vance — Spatial Interaction & Creative Engineering Portfolio",
+  "description": "Interactive 3D scroll-choreographed portfolio showcasing spatial WebGL engineering, design systems, and kinetic web architecture built with Three.js and Framer Motion.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
