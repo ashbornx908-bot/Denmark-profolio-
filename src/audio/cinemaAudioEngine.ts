@@ -7,6 +7,18 @@
  * - Sharp "web-swing" CTA interaction SFX & subtle 35mm film-gate chapter ticks
  * Zero external audio assets or network dependencies.
  */
+export interface AudioSettingsSnapshot {
+  enabled: boolean;
+  running: boolean;
+  masterVolume: number;
+  windVolume: number;
+  webStrandVolume: number;
+}
+
+export const DEFAULT_MASTER_VOLUME = 0.8;
+export const DEFAULT_WIND_VOLUME = 0.75;
+export const DEFAULT_WEB_STRAND_VOLUME = 0.8;
+
 class CinemaAudioEngine {
   private ctx: AudioContext | null = null;
   private noiseBuffer: AudioBuffer | null = null;
@@ -25,6 +37,20 @@ class CinemaAudioEngine {
   private visibilityListenerAttached = false;
 
   private enabled = true;
+  private masterVolume = DEFAULT_MASTER_VOLUME;
+  private windVolume = DEFAULT_WIND_VOLUME;
+  private webStrandVolume = DEFAULT_WEB_STRAND_VOLUME;
+  private lastSpeedNorm = 0;
+
+  private listeners = new Set<() => void>();
+  private snapshot: AudioSettingsSnapshot = {
+    enabled: true,
+    running: false,
+    masterVolume: DEFAULT_MASTER_VOLUME,
+    windVolume: DEFAULT_WIND_VOLUME,
+    webStrandVolume: DEFAULT_WEB_STRAND_VOLUME,
+  };
+
   private lastScrollPulseAt = 0;
   private lastWebSwingAt = 0;
   private lastWindWhooshAt = 0;
@@ -32,6 +58,52 @@ class CinemaAudioEngine {
   private lastFilmTickAt = 0;
   private lastWebStrandAt = 0;
   private lastGlitchAt = 0;
+
+  private computeMasterGain(): number {
+    if (!this.enabled || this.masterVolume <= 0.001) return 0.0001;
+    return this.masterVolume * 0.72;
+  }
+
+  private computeWindGain(speedNorm: number): number {
+    if (this.windVolume <= 0.001) return 0.0001;
+    return (0.14 + speedNorm * 0.32) * this.windVolume;
+  }
+
+  private notify(): void {
+    const running = this.isRunning();
+    if (
+      this.snapshot.enabled === this.enabled &&
+      this.snapshot.running === running &&
+      this.snapshot.masterVolume === this.masterVolume &&
+      this.snapshot.windVolume === this.windVolume &&
+      this.snapshot.webStrandVolume === this.webStrandVolume
+    ) {
+      return;
+    }
+
+    this.snapshot = {
+      enabled: this.enabled,
+      running,
+      masterVolume: this.masterVolume,
+      windVolume: this.windVolume,
+      webStrandVolume: this.webStrandVolume,
+    };
+
+    for (const listener of this.listeners) {
+      listener();
+    }
+  }
+
+  public subscribe = (listener: () => void): (() => void) => {
+    this.listeners.add(listener);
+    return () => {
+      this.listeners.delete(listener);
+    };
+  };
+
+  public getSnapshot = (): AudioSettingsSnapshot => {
+    return this.snapshot;
+  };
 
   private ensureContext(): AudioContext | null {
     if (typeof window === 'undefined') return null;
@@ -44,7 +116,7 @@ class CinemaAudioEngine {
 
       this.ctx = new AudioCtx();
       this.masterGain = this.ctx.createGain();
-      this.masterGain.gain.value = this.enabled ? 0.58 : 0.0001;
+      this.masterGain.gain.value = this.computeMasterGain();
       this.masterGain.connect(this.ctx.destination);
 
       // Short reusable white noise buffer for crisp web-swing & film tick transients
@@ -125,12 +197,14 @@ class CinemaAudioEngine {
         .resume()
         .then(() => {
           this.startAmbientBed();
+          this.notify();
         })
         .catch(() => {
           // Browser may still require explicit user gesture
         });
     } else if (this.ctx.state === 'running') {
       this.startAmbientBed();
+      this.notify();
     }
 
     return this.ctx;
@@ -172,7 +246,7 @@ class CinemaAudioEngine {
     windLfoDepth.connect(windFilter.frequency);
 
     const windGain = ctx.createGain();
-    windGain.gain.setValueAtTime(0.11, t);
+    windGain.gain.setValueAtTime(this.computeWindGain(this.lastSpeedNorm), t);
     this.windGain = windGain;
 
     windSrc.connect(windFilter);
@@ -268,10 +342,18 @@ class CinemaAudioEngine {
     this.ambientGain.gain.setTargetAtTime(active ? 1.0 : 0.0001, now, 0.22);
   }
 
+  private syncMasterGain(): void {
+    if (!this.masterGain || !this.ctx) return;
+    const now = this.ctx.currentTime;
+    this.masterGain.gain.cancelScheduledValues(now);
+    this.masterGain.gain.setTargetAtTime(this.computeMasterGain(), now, 0.045);
+  }
+
   public unlock(): boolean {
     const ctx = this.ensureContext();
     if (ctx && ctx.state === 'running') {
       this.startAmbientBed();
+      this.notify();
       return true;
     }
     return false;
@@ -283,15 +365,58 @@ class CinemaAudioEngine {
 
   public setEnabled(next: boolean): void {
     this.enabled = next;
-    if (this.masterGain && this.ctx) {
-      const now = this.ctx.currentTime;
-      this.masterGain.gain.cancelScheduledValues(now);
-      this.masterGain.gain.setTargetAtTime(next ? 0.58 : 0.0001, now, 0.05);
-    }
+    this.syncMasterGain();
     if (next) {
       this.ensureContext();
     }
     this.syncAmbientGain();
+    this.notify();
+  }
+
+  public setMasterVolume(volume: number): void {
+    const clamped = Math.max(0, Math.min(1, volume));
+    this.masterVolume = clamped;
+    if (clamped > 0 && this.enabled) {
+      this.ensureContext();
+    }
+    this.syncMasterGain();
+    this.notify();
+  }
+
+  public setWindVolume(volume: number): void {
+    const clamped = Math.max(0, Math.min(1, volume));
+    this.windVolume = clamped;
+    if (clamped > 0 && this.enabled) {
+      this.ensureContext();
+    }
+    if (this.windGain && this.ctx && this.ctx.state === 'running') {
+      const now = this.ctx.currentTime;
+      this.windGain.gain.cancelScheduledValues(now);
+      this.windGain.gain.setTargetAtTime(this.computeWindGain(this.lastSpeedNorm), now, 0.05);
+    }
+    this.notify();
+  }
+
+  public setWebStrandVolume(volume: number): void {
+    const clamped = Math.max(0, Math.min(1, volume));
+    this.webStrandVolume = clamped;
+    if (clamped > 0 && this.enabled) {
+      this.ensureContext();
+    }
+    this.notify();
+  }
+
+  public resetVolumes(): void {
+    this.masterVolume = DEFAULT_MASTER_VOLUME;
+    this.windVolume = DEFAULT_WIND_VOLUME;
+    this.webStrandVolume = DEFAULT_WEB_STRAND_VOLUME;
+    this.syncMasterGain();
+    if (this.windGain && this.ctx && this.ctx.state === 'running') {
+      const now = this.ctx.currentTime;
+      this.windGain.gain.cancelScheduledValues(now);
+      this.windGain.gain.setTargetAtTime(this.computeWindGain(this.lastSpeedNorm), now, 0.05);
+    }
+    this.notify();
   }
 
   /**
@@ -299,16 +424,18 @@ class CinemaAudioEngine {
    * filter openness, and reel cadence in real time based on normalized scroll speed (0..1).
    */
   public updateAmbientByScrollSpeed(speedNorm: number): void {
+    const s = Math.max(0, Math.min(1, speedNorm));
+    this.lastSpeedNorm = s;
+
     if (!this.enabled || document.hidden) return;
     if (!this.ctx || this.ctx.state !== 'running') return;
 
     const now = this.ctx.currentTime;
-    const s = Math.max(0, Math.min(1, speedNorm));
     const timeConstant = s > 0.05 ? 0.08 : 0.34;
 
     if (this.windFilter && this.windGain) {
       this.windFilter.frequency.setTargetAtTime(290 + s * 650, now, timeConstant);
-      this.windGain.gain.setTargetAtTime(0.11 + s * 0.25, now, timeConstant);
+      this.windGain.gain.setTargetAtTime(this.computeWindGain(s), now, timeConstant);
     }
 
     if (this.filmGain) {
@@ -587,7 +714,7 @@ class CinemaAudioEngine {
    * over skill cards in SkillsWebSection. Pans spatially across the stereo field.
    */
   public triggerWebStrandTension(pan = 0, strandIndex = 0): void {
-    if (!this.enabled || document.hidden) return;
+    if (!this.enabled || document.hidden || this.webStrandVolume <= 0.001) return;
     const nowMs = performance.now();
     if (nowMs - this.lastWebStrandAt < 85) return;
 
@@ -596,6 +723,7 @@ class CinemaAudioEngine {
 
     this.lastWebStrandAt = nowMs;
     const t = ctx.currentTime;
+    const level = this.webStrandVolume;
 
     // Distinct dark harmonic tension pitches across the 5 skill web strands
     const baseFrequencies = [184, 220, 262, 198, 246];
@@ -630,7 +758,7 @@ class CinemaAudioEngine {
 
     const stringEnv = ctx.createGain();
     stringEnv.gain.setValueAtTime(0.0001, t);
-    stringEnv.gain.exponentialRampToValueAtTime(0.16, t + 0.012);
+    stringEnv.gain.exponentialRampToValueAtTime(Math.max(0.0005, 0.2 * level), t + 0.012);
     stringEnv.gain.exponentialRampToValueAtTime(0.0001, t + 0.28);
 
     const overtoneGain = ctx.createGain();
@@ -654,7 +782,7 @@ class CinemaAudioEngine {
 
     const frictionEnv = ctx.createGain();
     frictionEnv.gain.setValueAtTime(0.0001, t);
-    frictionEnv.gain.exponentialRampToValueAtTime(0.075, t + 0.014);
+    frictionEnv.gain.exponentialRampToValueAtTime(Math.max(0.0005, 0.095 * level), t + 0.014);
     frictionEnv.gain.exponentialRampToValueAtTime(0.0001, t + 0.095);
 
     friction.connect(frictionBand);

@@ -1,6 +1,6 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useRef, useSyncExternalStore } from 'react';
 import { Volume2, VolumeX } from 'lucide-react';
-import { cinemaAudio } from '../audio/cinemaAudioEngine';
+import { cinemaAudio, DEFAULT_MASTER_VOLUME } from '../audio/cinemaAudioEngine';
 import { useScrollContainer } from '../context/ScrollContainerContext';
 
 const PRIMARY_CTA_SELECTOR = '[data-audio-cta="true"], .crimson-glow-btn';
@@ -13,14 +13,14 @@ const SKILL_CARD_SELECTOR = '[data-audio-skill-strand]';
  */
 export function AudioController() {
   const scrollContainerRef = useScrollContainer();
-  const [enabled, setEnabled] = useState(true);
-  const [unlocked, setUnlocked] = useState(false);
+  const audioState = useSyncExternalStore(
+    cinemaAudio.subscribe,
+    cinemaAudio.getSnapshot,
+    cinemaAudio.getSnapshot
+  );
+  const { enabled, running: unlocked, masterVolume } = audioState;
   const lastHoveredCtaRef = useRef<Element | null>(null);
   const lastHoveredSkillRef = useRef<Element | null>(null);
-
-  useEffect(() => {
-    cinemaAudio.setEnabled(enabled);
-  }, [enabled]);
 
   useEffect(() => {
     const scrollEl = scrollContainerRef?.current ?? null;
@@ -33,10 +33,7 @@ export function AudioController() {
 
     const unlockAudioOnGesture = () => {
       if (!enabled) return;
-      const running = cinemaAudio.unlock();
-      if (running || cinemaAudio.isRunning()) {
-        setUnlocked(true);
-      }
+      cinemaAudio.unlock();
     };
 
     const handleScroll = () => {
@@ -124,27 +121,26 @@ export function AudioController() {
   }, [enabled, scrollContainerRef]);
 
   const handleToggle = () => {
-    if (!enabled) {
-      setEnabled(true);
+    if (!enabled || masterVolume <= 0.001) {
       cinemaAudio.setEnabled(true);
+      if (masterVolume <= 0.001) {
+        cinemaAudio.setMasterVolume(DEFAULT_MASTER_VOLUME);
+      }
       cinemaAudio.unlock();
-      setUnlocked(true);
       window.setTimeout(() => {
         cinemaAudio.triggerWebSwing();
       }, 30);
     } else if (!unlocked) {
       cinemaAudio.unlock();
-      setUnlocked(true);
       window.setTimeout(() => {
         cinemaAudio.triggerWebSwing();
       }, 30);
     } else {
-      setEnabled(false);
       cinemaAudio.setEnabled(false);
     }
   };
 
-  const isActive = enabled && unlocked;
+  const isActive = enabled && unlocked && masterVolume > 0.001;
 
   return (
     <div className="fixed right-5 bottom-5 z-40">
@@ -167,7 +163,7 @@ export function AudioController() {
         ) : (
           <>
             <VolumeX className="h-3.5 w-3.5" aria-hidden="true" />
-            <span>{enabled ? 'Enable Audio' : 'Audio Muted'}</span>
+            <span>{enabled && masterVolume > 0.001 ? 'Enable Audio' : 'Audio Muted'}</span>
           </>
         )}
       </button>

@@ -1,3 +1,5 @@
+import { AudioSettingsMenu } from './AudioSettingsMenu';
+
 interface TopNavProps {
   onOpenConnect: () => void;
 }
@@ -12,7 +14,7 @@ const NAV_ITEMS = [
 export function TopNav({ onOpenConnect }: TopNavProps) {
   return (
     <header className="fixed top-0 left-0 right-0 z-40 h-16 border-b border-white/[0.08] bg-[#060608]/88">
-      <div className="mx-auto flex h-full max-w-[1280px] items-center justify-between gap-8 px-6 lg:px-10">
+      <div className="mx-auto flex h-full max-w-[1280px] items-center justify-between gap-4 sm:gap-8 px-6 lg:px-10">
         {/* Zone 1: Single-element brand wordmark */}
         <a
           href="#hero"
@@ -37,8 +39,9 @@ export function TopNav({ onOpenConnect }: TopNavProps) {
           ))}
         </nav>
 
-        {/* Zone 3: 1 primary CTA action */}
-        <div className="flex items-center shrink-0">
+        {/* Zone 3: Audio mixer dropdown + primary CTA action */}
+        <div className="flex items-center gap-2.5 shrink-0">
+          <AudioSettingsMenu />
           <button
             type="button"
             data-audio-cta="true"
